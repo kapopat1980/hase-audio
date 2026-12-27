@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#include "stc.c"
 typedef int16_t s16; typedef uint64_t u64;
 /* --- splitmix/xoshiro for experiments; hase.py uses an AES-CTR keystream for u_i --- */
 static u64 sm(u64*s){u64 z=(*s+=0x9e3779b97f4a7c15ULL);z=(z^(z>>30))*0xbf58476d1ce4e5b9ULL;z=(z^(z>>27))*0x94d049bb133111ebULL;return z^(z>>31);}
@@ -48,6 +49,62 @@ int embed(const s16*x,int n,int scheme,int W,int nb,u64 seed,s16*y){u64 s=seed*7
      mk();double mean=tot/n;for(int i=0;i<n;i++)w[i]=log(w[i]/mean); double lo=-50,hi=50;for(int k=0;k<32;k++){double m=.5*(lo+hi),h=0;for(int i=0;i<n;i++)h+=lk(TH,m+w[i]);if(h<nb)lo=m;else hi=m;}
      for(int i=0;i<n;i++)pr[i]=lk(TB,lo+w[i]);
      for(int i=0;i<n;i++){double u=U(&s);if(u<pr[i]&&x[i]<32767)y[i]++;else if(u<2*pr[i]&&x[i]>-32768)y[i]--;}free(w);free(pr);free(e);return nb;}
+  if(scheme==21||scheme==22){ /* EXPLORATORY, not used in the paper: MiPOD-type table allocation with log-weights ln(mean|diff|+1). This is NOT the Gibbs allocation of a derivative cost; scheme 54 is the correct ternary simulator */
+     int ord=scheme==21?2:3;double*w=malloc(n*8),*pr=malloc(n*8),*e=malloc(n*8);
+     for(int i=0;i<n;i++){
+#define X_(k) ((k)<0?x[-(k)]:(k)>=n?x[2*n-2-(k)]:x[k])
+       e[i]=ord==2?fabs(X_(i-1)-2.0*X_(i)+X_(i+1)):fabs(-X_(i-1)+3.0*X_(i)-3.0*X_(i+1)+X_(i+2));}
+     for(int i=0;i<n;i++){double a=0;int c=0;for(int k=i-W;k<=i+W;k++){int q=k<0?-k:k>=n?2*n-2-k:k;a+=e[q];c++;}w[i]=log(a/c+1);} /* w = -ln rho */
+     mk();double lo=-50,hi=50;for(int k=0;k<40;k++){double m=.5*(lo+hi),h=0;for(int i=0;i<n;i++)h+=lk(TH,m+w[i]);if(h<nb)lo=m;else hi=m;}
+     for(int i=0;i<n;i++)pr[i]=lk(TB,lo+w[i]);
+     for(int i=0;i<n;i++){double u=U(&s);if(u<pr[i]&&x[i]<32767)y[i]++;else if(u<2*pr[i]&&x[i]>-32768)y[i]--;}free(w);free(pr);free(e);return nb;}
+  if(scheme==30||scheme==31){ /* Random-lattice variant (Sect. 5.4, CNN only): keyed random lattice. map/modifiable split by a keyed coin per sample (31: per block of 2, keyed phase) */
+     u64 ks=seed*104729+77; char*isM=malloc(n);
+     if(scheme==30) for(int i=0;i<n;i++) isM[i]=sm(&ks)&1;
+     else for(int i=0;i<n;i+=2){int b=sm(&ks)&1; isM[i]=b; if(i+1<n)isM[i+1]=!b;}
+     int M=0;for(int i=0;i<n;i++)M+=isM[i]; int*mi=malloc(M*4);M=0;for(int i=0;i<n;i++)if(isM[i])mi[M++]=i;
+     double*e=malloc(M*8),*cs=malloc((M+1)*8);for(int k=0;k<M;k++){int l=x[mi[k>0?k-1:k]],r=x[mi[k<M-1?k+1:k]];e[k]=abs(l-2*x[mi[k]]+r);}
+     cs[0]=0;for(int k=0;k<M;k++)cs[k+1]=cs[k]+e[k];
+     ki*q=malloc((n-M)*sizeof*q);int c=0,pos=-1;
+     for(int i=0;i<n;i++){ if(isM[i]){pos++;continue;} int lo=pos-W+1,hi=pos+W;if(lo<0)lo=0;if(hi>M-1)hi=M-1; double a=cs[hi+1]-cs[lo];
+        double u=U(&s); q[c].k=u/wt(a,4); q[c++].i=i;}
+     qsort(q,c,sizeof*q,cmp); int r=nb<=c?nb:-1;
+     for(int k=0;k<r;k++)y[q[k].i]=lsbm(x[q[k].i],sm(&s)&1,&s);
+     free(isM);free(mi);free(e);free(cs);free(q);return r;}
+  if((scheme>=40&&scheme<=49)||scheme==50||scheme==51){ /* real STC (h=10) with LSB matching. 40+p: activity cost (a+1)^-p; 50: derivative cost; 51: ideal binary simulator, p=4 */
+     double*rho=malloc(n*8),*e=malloc(n*8);
+     for(int i=0;i<n;i++){int l=i>0?x[i-1]:x[1],r=i<n-1?x[i+1]:x[n-2];e[i]=abs(l-2*x[i]+r);}
+     for(int i=0;i<n;i++){double a=0;int c=0;for(int k=i-W;k<=i+W;k++){int q=k<0?-k:k>=n?2*n-2-k:k;a+=e[q];c++;}
+        rho[i]=scheme==50?1.0/(a/c+1):scheme==51?pow(a+1,-4.0):pow(a+1,-(double)(scheme-40));}
+     if(scheme==51){ /* binary Gibbs: p=1/(1+exp(lam*rho)); find lam for entropy nb */
+        double lo=-60,hi=60; for(int it=0;it<60;it++){double m=.5*(lo+hi),H=0,lam=exp(m);for(int i=0;i<n;i++){double p=1/(1+exp(fmin(lam*rho[i],700)));if(p>1e-300&&p<1)H+=-p*log2(p)-(1-p)*log2(1-p);}if(H>nb)lo=m;else hi=m;}
+        double lam=exp(.5*(lo+hi)); for(int i=0;i<n;i++){double p=1/(1+exp(fmin(lam*rho[i],700)));if(U(&s)<p)y[i]=lsbm(x[i],!(x[i]&1),&s);} free(rho);free(e);return nb;}
+     int*pm=malloc(n*4);perm(pm,n,&s); uint8_t*xb=malloc(n),*yb=malloc(n),*msg=malloc(nb);double*rp=malloc(n*8);
+     for(int i=0;i<n;i++){xb[i]=x[pm[i]]&1;rp[i]=rho[pm[i]];} for(int j=0;j<nb;j++)msg[j]=sm(&s)&1;
+     double c=stc_embed(xb,rp,n,msg,nb,10,s,yb); int ret=c<0?-1:nb;
+     if(ret>0)for(int i=0;i<n;i++)if(yb[i]!=xb[i]){int q=pm[i];y[q]=lsbm(x[q],yb[i],&s);}
+     free(rho);free(e);free(pm);free(xb);free(yb);free(msg);free(rp);return ret;}
+  if(scheme==52||scheme==53){ /* detectability-minimising binary allocation: beta*I/ln((1-b)/b)=const, I=(a+1)^-4; 52 real STC with rho=ln(1/b-1); 53 simulator */
+     static double GB[NT];static int gi=0; if(!gi){for(int t=0;t<NT;t++){double tt=exp(-60+120.*t/(NT-1)),lo=1e-300,hi=.5-1e-15;for(int k=0;k<200;k++){double m=.5*(lo+hi);if(m/log((1-m)/m)<tt)lo=m;else hi=m;}GB[t]=lo;}gi=1;}
+     double*lw=malloc(n*8),*e=malloc(n*8),*b=malloc(n*8);
+     for(int i=0;i<n;i++){int l=i>0?x[i-1]:x[1],r=i<n-1?x[i+1]:x[n-2];e[i]=abs(l-2*x[i]+r);}
+     for(int i=0;i<n;i++){double a=0;for(int k=i-W;k<=i+W;k++){int q=k<0?-k:k>=n?2*n-2-k:k;a+=e[q];}lw[i]=4*log(a+1);} /* ln(1/I) */
+     double lo=-80,hi=80;for(int it=0;it<60;it++){double m=.5*(lo+hi),H=0;for(int i=0;i<n;i++){double p=lk(GB,m+lw[i]);if(p>1e-300)H+=-p*log2(p)-(1-p)*log2(1-p);}if(H<nb)lo=m;else hi=m;}
+     for(int i=0;i<n;i++)b[i]=lk(GB,lo+lw[i]);
+     if(scheme==53){for(int i=0;i<n;i++)if(U(&s)<b[i])y[i]=lsbm(x[i],!(x[i]&1),&s);free(lw);free(e);free(b);return nb;}
+     for(int i=0;i<n;i++){double p=b[i]<1e-300?1e-300:b[i]>.5-1e-12?.5-1e-12:b[i]; b[i]=log(1/p-1);} /* cost */
+     int*pm=malloc(n*4);perm(pm,n,&s); uint8_t*xb=malloc(n),*yb=malloc(n),*msg=malloc(nb);double*rp=malloc(n*8);
+     for(int i=0;i<n;i++){xb[i]=x[pm[i]]&1;rp[i]=b[pm[i]];} for(int j=0;j<nb;j++)msg[j]=sm(&s)&1;
+     double c=stc_embed(xb,rp,n,msg,nb,10,s,yb); int ret=c<0?-1:nb;
+     if(ret>0)for(int i=0;i<n;i++)if(yb[i]!=xb[i]){int q=pm[i];y[q]=lsbm(x[q],yb[i],&s);}
+     free(lw);free(e);free(b);free(pm);free(xb);free(yb);free(msg);free(rp);return ret;}
+  if(scheme==54||scheme==55){ /* ternary Gibbs simulator: 54 derivative cost (Chen), 55 activity cost (a+1)^-4 */
+     double*rho=malloc(n*8),*e=malloc(n*8);
+     for(int i=0;i<n;i++){int l=i>0?x[i-1]:x[1],r=i<n-1?x[i+1]:x[n-2];e[i]=abs(l-2*x[i]+r);}
+     for(int i=0;i<n;i++){double a=0;int c=0;for(int k=i-W;k<=i+W;k++){int q=k<0?-k:k>=n?2*n-2-k:k;a+=e[q];c++;}rho[i]=scheme==54?1.0/(a/c+1):pow(a+1,-4.0);}
+     double lo=-80,hi=80,lam=1;for(int it=0;it<70;it++){double m=.5*(lo+hi),H=0;lam=exp(m);for(int i=0;i<n;i++){double z=exp(-fmin(lam*rho[i],700)),p=z/(1+2*z);if(p>1e-300)H+=-2*p*log2(p)-(1-2*p)*log2(1-2*p);}if(H>nb)lo=m;else hi=m;}
+     lam=exp(.5*(lo+hi));for(int i=0;i<n;i++){double z=exp(-fmin(lam*rho[i],700)),p=z/(1+2*z),u=U(&s);if(u<p&&x[i]<32767)y[i]++;else if(u>=p&&u<2*p&&x[i]>-32768)y[i]--;}
+     free(rho);free(e);return nb;}
   return -2;}
 /* Sample pair analysis (Dumitrescu et al.), adjacent pairs, quadratic estimator */
 double spa(const s16*x,int n){double P=0,X=0,Y=0,Z=0,Wc=0;for(int i=0;i+1<n;i++){int u=x[i],v=x[i+1];P++;

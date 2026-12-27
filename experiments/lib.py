@@ -9,7 +9,7 @@ spa=lambda x:L.spa(P(x),len(x)); rsa=lambda x:L.rsa(P(x),len(x))
 def feats(x,aware,seed):
     f=np.empty(2*L.featdim(aware)); L.feats(P(x),len(x),aware,ctypes.c_uint64(seed),P(f)); return f
 def covers(c):
-    R=os.environ.get('HASE_DATA','data'); X=[];G=[];N=[]
+    R=os.environ.get('HASE_DATA','/home/claude/data'); X=[];G=[];N=[]
     if c=='speech':
         for f in sorted(glob.glob(R+'/sp/*.wav')):
             x,sr=rd(f); n=32000
